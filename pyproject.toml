@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "minimal-videojedi"
+version = "0.1.0"
+dependencies = [
+    "torch",
+    "tqdm",
+]
+
+[tool.ruff]
+line-length = 100
+exclude = ["__pycache__"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["minimal_jedi*"]
+namespaces = false
