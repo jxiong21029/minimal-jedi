@@ -1,9 +1,7 @@
-"""Minimal vendored V-JEPA ViT encoder and attentive pooler.
+"""Vendored V-JEPA ViT encoder and attentive pooler.
 
-Adapted from https://github.com/facebookresearch/jepa (CC-BY-NC 4.0), keeping only
-what is needed for frozen feature extraction: no masking, no training-time init, no
-multi-clip/multi-view aggregation. Module and parameter names are unchanged so the
-official `vith16.pth.tar` / `ssv2-probe.pth.tar` checkpoints load as-is.
+Adapted from https://github.com/facebookresearch/jepa (CC-BY-NC 4.0), with masking,
+training-time init, and multi-clip/multi-view aggregation removed.
 """
 
 import math
@@ -225,6 +223,19 @@ class VisionTransformer(nn.Module):
         for blk in self.blocks:
             x = blk(x)
         return self.norm(x)
+
+
+def vit_large(**kwargs) -> VisionTransformer:
+    return VisionTransformer(
+        patch_size=16,
+        embed_dim=1024,
+        depth=24,
+        num_heads=16,
+        mlp_ratio=4,
+        qkv_bias=True,
+        norm_layer=partial(nn.LayerNorm, eps=1e-6),
+        **kwargs,
+    )
 
 
 def vit_huge(**kwargs) -> VisionTransformer:

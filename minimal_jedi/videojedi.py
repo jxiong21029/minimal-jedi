@@ -1,10 +1,12 @@
 """Minimal reimplementation of the JEDi metric (https://github.com/oooolga/JEDi).
 
 JEDi = polynomial-kernel MMD between attentive-pooled V-JEPA ViT-H/16 features of two
-sets of videos.
+sets of videos. The smaller ViT-L/16 encoder is also available, but note that only
+ViT-H/16 reproduces the published numbers.
 """
 
 import os
+from contextlib import nullcontext
 from pathlib import Path
 
 import torch
@@ -12,10 +14,12 @@ import torch.nn as nn
 import tqdm
 from torch import Tensor
 
-from .vision_transformer import AttentivePooler, vit_huge
+from .vision_transformer import AttentivePooler, VisionTransformer, vit_huge, vit_large
 
-ENCODER_URL = "https://dl.fbaipublicfiles.com/jepa/vith16/vith16.pth.tar"
-PROBE_URL = "https://dl.fbaipublicfiles.com/jepa/vith16/ssv2-probe.pth.tar"
+# V-JEPA releases each variant as `<variant>/<variant>.pth.tar` plus a `ssv2-probe.pth.tar`.
+BASE_URL = "https://dl.fbaipublicfiles.com/jepa"
+VARIANTS = {"vith16": vit_huge, "vitl16": vit_large}
+DEFAULT_VARIANT = "vith16"
 
 # ImageNet statistics, as used by V-JEPA's eval transforms.
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
@@ -23,7 +27,9 @@ IMAGENET_STD = (0.229, 0.224, 0.225)
 
 
 def _default_model_dir() -> Path:
-    return Path(os.environ.get("JEDI_MODEL_DIR", "./checkpoints")).expanduser()
+    return Path(
+        os.environ.get("JEDI_MODEL_DIR", Path(__file__).parent / "checkpoints")
+    ).expanduser()
 
 
 def _download(url: str, dest: Path) -> Path:
@@ -34,68 +40,87 @@ def _download(url: str, dest: Path) -> Path:
 
 
 def _load(path: Path) -> dict:
-    try:
-        return torch.load(path, map_location="cpu", weights_only=True, mmap=True)
-    except Exception:  # noqa: BLE001 — training checkpoints carry non-tensor bookkeeping
-        return torch.load(path, map_location="cpu", weights_only=False)
+    return torch.load(path, map_location="cpu", weights_only=True, mmap=True)
 
 
 def _strip_prefixes(state_dict: dict) -> dict:
-    return {
-        k.replace("module.", "").replace("backbone.", ""): v for k, v in state_dict.items()
-    }
+    return {k.replace("module.", "").replace("backbone.", ""): v for k, v in state_dict.items()}
+
+
+def _build_encoder(variant: str) -> VisionTransformer:
+    if variant not in VARIANTS:
+        raise ValueError(f"unknown variant {variant!r}; expected one of {sorted(VARIANTS)}")
+    return VARIANTS[variant](img_size=224, num_frames=16, tubelet_size=2, uniform_power=True)
 
 
 class VJEPAFeatures(nn.Module):
-    """V-JEPA ViT-H/16 encoder + the SSv2 probe's attentive pooler.
+    """A V-JEPA encoder + the matching SSv2 probe's attentive pooler.
 
-    Maps a batch of videos to the 1280-d vectors that JEDi compares. Frames are expected
-    as a (B, T, H, W, C) float tensor with values in [0, 1]; H and W must be multiples of
-    16 and T a multiple of 2 (the pretraining grid of 16 frames at 224x224 is resampled
-    to whatever shape you pass in, matching the reference implementation).
+    Maps a batch of videos to the vectors that JEDi compares: 1280-d for the default
+    ViT-H/16, 1024-d for ViT-L/16. Frames are expected as a (B, T, H, W, C) float tensor
+    with values in [0, 1]; H and W must be multiples of 16 and T a multiple of 2 (the
+    pretraining grid of 16 frames at 224x224 is resampled to whatever shape you pass in,
+    matching the reference implementation).
     """
 
     mean: Tensor
     std: Tensor
 
-    def __init__(self, encoder=None, pooler=None):
+    def __init__(self, encoder=None, pooler=None, variant: str = DEFAULT_VARIANT):
         super().__init__()
-        self.encoder = encoder if encoder is not None else vit_huge(
-            img_size=224, num_frames=16, tubelet_size=2, uniform_power=True
+        self.encoder = (
+            encoder
+            if encoder is not None
+            else _build_encoder(variant)  # `variant` is ignored when an encoder is given
         )
-        self.pooler = pooler if pooler is not None else AttentivePooler(
-            embed_dim=self.encoder.embed_dim, num_heads=self.encoder.num_heads
+        self.pooler = (
+            pooler
+            if pooler is not None
+            else AttentivePooler(embed_dim=self.encoder.embed_dim, num_heads=self.encoder.num_heads)
         )
         self.register_buffer("mean", torch.tensor(IMAGENET_MEAN).view(1, 3, 1, 1, 1))
         self.register_buffer("std", torch.tensor(IMAGENET_STD).view(1, 3, 1, 1, 1))
         self.eval().requires_grad_(False)
 
     @classmethod
-    def from_pretrained(cls, model_dir: str | Path | None = None) -> "VJEPAFeatures":
-        """Load the official V-JEPA ViT-H/16 encoder and SSv2 attentive probe.
+    def from_pretrained(
+        cls,
+        variant: str = DEFAULT_VARIANT,
+        *,
+        model_dir: str | Path | None = None,
+        verbose: bool = True,
+    ) -> "VJEPAFeatures":
+        """Load an official V-JEPA encoder and its SSv2 attentive probe.
 
-        Downloads into `model_dir` (default `./checkpoints`, or $JEDI_MODEL_DIR) if
-        missing. The encoder checkpoint is a ~10.4 GB training checkpoint; after the
-        first load an encoder-only copy (~2.5 GB) is cached alongside it as
-        `vith16-encoder.pt`, and the original tarball can then be deleted.
+        `variant` is `vith16` (ViT-H/16, what JEDi uses) or `vitl16` (ViT-L/16).
+        Downloads into `model_dir` (default `checkpoints`, or $JEDI_MODEL_DIR) if
+        missing. The encoder checkpoint is a training checkpoint (~10.4 GB for vith16,
+        ~5.1 GB for vitl16); after the first load an encoder-only copy (~2.5 GB / ~1.2 GB)
+        is cached alongside it as `<variant>-encoder.pt`, and the original tarball is
+        deleted.
         """
+        model = cls(variant=variant)  # also validates `variant`
         model_dir = Path(model_dir) if model_dir is not None else _default_model_dir()
 
-        slim_path = model_dir / "vith16-encoder.pt"
+        slim_path = model_dir / f"{variant}-encoder.pt"
         if slim_path.exists():
             encoder_sd = _load(slim_path)
         else:
-            full_path = _download(ENCODER_URL, model_dir / "vith16.pth.tar")
+            if verbose:
+                print(f"Downloading V-JEPA {variant} checkpoint to {model_dir}")
+            full_path = _download(
+                f"{BASE_URL}/{variant}/{variant}.pth.tar", model_dir / f"{variant}.pth.tar"
+            )
             encoder_sd = _strip_prefixes(_load(full_path)["target_encoder"])
             torch.save(encoder_sd, slim_path)
+            os.remove(full_path)
 
-        probe_path = _download(PROBE_URL, model_dir / "ssv2-probe.pth.tar")
+        probe_path = _download(
+            f"{BASE_URL}/{variant}/ssv2-probe.pth.tar", model_dir / f"{variant}-ssv2-probe.pth.tar"
+        )
         probe_sd = _strip_prefixes(_load(probe_path)["classifier"])
-        pooler_sd = {
-            k[len("pooler.") :]: v for k, v in probe_sd.items() if k.startswith("pooler.")
-        }
+        pooler_sd = {k[len("pooler.") :]: v for k, v in probe_sd.items() if k.startswith("pooler.")}
 
-        model = cls()
         # pos_embed is regenerated analytically and depends on input size, so ignore
         # whatever the checkpoint carries for it.
         encoder_sd.pop("pos_embed", None)
@@ -112,8 +137,7 @@ class VJEPAFeatures(nn.Module):
         tubelet, patch = self.encoder.tubelet_size, self.encoder.patch_size
         if T % tubelet or H % patch or W % patch:
             raise ValueError(
-                f"T must be a multiple of {tubelet} and H, W multiples of {patch}; "
-                f"got {(T, H, W)}"
+                f"T must be a multiple of {tubelet} and H, W multiples of {patch}; got {(T, H, W)}"
             )
 
         x = frames_BTHWC.permute(0, 4, 1, 2, 3).to(self.mean.dtype)  # (B, C, T, H, W)
@@ -127,15 +151,22 @@ def extract_features(
     frames_BTHWC: Tensor,
     batch_size: int = 4,
     device: torch.device | str | None = None,
+    autocast_float16: bool = True,
     verbose: bool = False,
 ) -> Tensor:
-    """Run `model` over a video tensor in batches, returning (B, 1280) features on CPU."""
+    """Run `model` over a video tensor in batches, returning (B, embed_dim) feats on CPU."""
     device = device if device is not None else next(model.parameters()).device
     feats = []
     it = range(0, len(frames_BTHWC), batch_size)
-    for i in tqdm.tqdm(it, desc="V-JEPA features", disable=not verbose):
-        batch = frames_BTHWC[i : i + batch_size].to(device)
-        feats.append(model(batch).float().cpu())
+    autocast_ctx = (
+        torch.autocast(device_type=torch.device(device).type, dtype=torch.float16)
+        if autocast_float16
+        else nullcontext()
+    )
+    with autocast_ctx:
+        for i in tqdm.tqdm(it, desc="V-JEPA features", disable=not verbose):
+            batch = frames_BTHWC[i : i + batch_size].to(device)
+            feats.append(model(batch).float().cpu())
     return torch.cat(feats)
 
 
@@ -156,9 +187,6 @@ def polynomial_mmd2(
     Returns one estimate per subset. With the default `subset_size=None` every feature is
     used and a single estimate is returned; otherwise `n_subsets` estimates are computed
     over random subsets of that size, drawn without replacement from each set.
-
-    Defaults match JEDi's `mmd_poly`: degree 2, coef0 0, gamma 1/dim, biased estimator,
-    all features.
     """
     feats1, feats2 = feats1.double(), feats2.double()
     if subset_size is not None:
@@ -200,5 +228,5 @@ def polynomial_mmd2(
 
 
 def jedi_distance(feats1: Tensor, feats2: Tensor, **kwargs) -> float:
-    """JEDi metric between two sets of V-JEPA features: 100 * polynomial MMD^2."""
+    """JEDi metric between two sets of V-JEPA features."""
     return 100.0 * polynomial_mmd2(feats1, feats2, **kwargs).mean().item()

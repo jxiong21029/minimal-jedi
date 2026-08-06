@@ -10,8 +10,14 @@ from minimal_jedi.vision_transformer import AttentivePooler, VisionTransformer
 def tiny_model() -> VJEPAFeatures:
     torch.manual_seed(0)
     encoder = VisionTransformer(
-        img_size=64, patch_size=16, num_frames=8, tubelet_size=2,
-        uniform_power=True, embed_dim=64, depth=2, num_heads=4,
+        img_size=64,
+        patch_size=16,
+        num_frames=8,
+        tubelet_size=2,
+        uniform_power=True,
+        embed_dim=64,
+        depth=2,
+        num_heads=4,
     )
     return VJEPAFeatures(encoder, AttentivePooler(embed_dim=64, num_heads=4))
 
@@ -69,7 +75,9 @@ def test_forward_shapes_and_normalization():
         ).squeeze(1)
     assert out.shape == (6, 64)
     assert torch.equal(out, manual)
-    assert torch.allclose(extract_features(model, frames, batch_size=4), out, atol=1e-6)
+    assert torch.allclose(
+        extract_features(model, frames, autocast_float16=False, batch_size=4), out, atol=1e-6
+    )
 
 
 def test_forward_interpolates_position_embeddings():
@@ -81,8 +89,12 @@ def test_forward_interpolates_position_embeddings():
 
 def test_forward_rejects_bad_shapes():
     model = tiny_model()
-    for bad in [torch.rand(2, 8, 64, 64), torch.rand(2, 8, 64, 64, 1),
-                torch.rand(2, 7, 64, 64, 3), torch.rand(2, 8, 60, 64, 3)]:
+    for bad in [
+        torch.rand(2, 8, 64, 64),
+        torch.rand(2, 8, 64, 64, 1),
+        torch.rand(2, 7, 64, 64, 3),
+        torch.rand(2, 8, 60, 64, 3),
+    ]:
         try:
             model(bad)
         except ValueError:
@@ -96,12 +108,24 @@ def test_checkpoint_key_surgery():
     raw["module.linear.weight"] = torch.zeros(174, 64)  # classifier head, dropped
     raw["module.linear.bias"] = torch.zeros(174)
     stripped = _strip_prefixes(raw)
-    sd = {k[len("pooler."):]: v for k, v in stripped.items() if k.startswith("pooler.")}
+    sd = {k[len("pooler.") :]: v for k, v in stripped.items() if k.startswith("pooler.")}
     AttentivePooler(embed_dim=64, num_heads=4).load_state_dict(sd)
 
 
 def test_full_model_dimensions():
-    model = VJEPAFeatures()
-    assert model.encoder.embed_dim == 1280
-    assert model.encoder.num_heads == 16
-    assert model.encoder.num_patches == 1568  # (16/2) * (224/16)^2
+    for variant, embed_dim, depth in [("vith16", 1280, 32), ("vitl16", 1024, 24)]:
+        model = VJEPAFeatures(variant=variant)
+        assert model.encoder.embed_dim == embed_dim
+        assert model.pooler.query_tokens.shape == (1, 1, embed_dim)
+        assert len(model.encoder.blocks) == depth
+        assert model.encoder.num_heads == 16
+        assert model.encoder.num_patches == 1568  # (16/2) * (224/16)^2
+
+
+def test_unknown_variant_rejected():
+    for bad in ["vitl16-384", "vit_large", ""]:
+        try:
+            VJEPAFeatures(variant=bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"expected ValueError for variant {bad!r}")

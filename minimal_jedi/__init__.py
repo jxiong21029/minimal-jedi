@@ -1,4 +1,5 @@
 from .videojedi import (
+    VARIANTS,
     VJEPAFeatures,
     extract_features,
     jedi_distance,
@@ -6,6 +7,7 @@ from .videojedi import (
 )
 
 __all__ = [
+    "VARIANTS",
     "VJEPAFeatures",
     "extract_features",
     "jedi_distance",
