@@ -11,10 +11,16 @@ from pathlib import Path
 
 import torch
 import torch.nn as nn
-import tqdm
 from torch import Tensor
 
 from .vision_transformer import AttentivePooler, VisionTransformer, vit_huge, vit_large
+
+try:
+    from tqdm import tqdm, trange
+except ImportError:
+    tqdm = lambda x, **kwargs: x  # type: ignore
+    trange = lambda x, **kwargs: range(x)  # type: ignore
+
 
 # V-JEPA releases each variant as `<variant>/<variant>.pth.tar` plus a `ssv2-probe.pth.tar`.
 BASE_URL = "https://dl.fbaipublicfiles.com/jepa"
@@ -86,7 +92,6 @@ class VJEPAFeatures(nn.Module):
     def from_pretrained(
         cls,
         variant: str = DEFAULT_VARIANT,
-        *,
         model_dir: str | Path | None = None,
         verbose: bool = True,
     ) -> "VJEPAFeatures":
@@ -164,7 +169,7 @@ def extract_features(
         else nullcontext()
     )
     with autocast_ctx:
-        for i in tqdm.tqdm(it, desc="V-JEPA features", disable=not verbose):
+        for i in tqdm(it, desc="V-JEPA features", disable=not verbose):
             batch = frames_BTHWC[i : i + batch_size].to(device)
             feats.append(model(batch).float().cpu())
     return torch.cat(feats)
@@ -205,7 +210,7 @@ def polynomial_mmd2(
 
     rng = torch.Generator(device="cpu").manual_seed(seed)
     gamma = 1.0 / feats1.shape[1] if gamma is None else gamma
-    it = tqdm.trange(n_subsets, desc="MMD") if verbose else range(n_subsets)
+    it = trange(n_subsets, desc="MMD") if verbose else range(n_subsets)
     for i in it:
         if subset_size is None:
             x, y = feats1, feats2
@@ -226,8 +231,6 @@ def polynomial_mmd2(
             mmd2 = k_xx.mean() + k_yy.mean() - 2 * k_xy.mean()
 
         mmds[i] = mmd2
-        if isinstance(it, tqdm.tqdm):
-            it.set_postfix({"mean": mmds[: i + 1].mean().item()})
 
     return mmds
 

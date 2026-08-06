@@ -7,7 +7,6 @@ name = "minimal-videojedi"
 version = "0.1.0"
 dependencies = [
     "torch",
-    "tqdm",
 ]
 
 [tool.ruff]
