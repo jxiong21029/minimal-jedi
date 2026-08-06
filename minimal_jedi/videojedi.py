@@ -187,6 +187,11 @@ def polynomial_mmd2(
     Returns one estimate per subset. With the default `subset_size=None` every feature is
     used and a single estimate is returned; otherwise `n_subsets` estimates are computed
     over random subsets of that size, drawn without replacement from each set.
+
+    Note that DGM-eval (https://github.com/layer6ai-labs/dgm-eval) uses different
+    parameters for MMD, equivalent to degree=3, coef0=1.0, and unbiased=True. The
+    defaults here should be used for reproducibility w.r.t JEDi, but I recommend
+    the DGM-eval parameters otherwise.
     """
     feats1, feats2 = feats1.double(), feats2.double()
     if subset_size is not None:
