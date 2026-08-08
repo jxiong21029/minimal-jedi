@@ -6,9 +6,9 @@ Evaluation Metrics for Video Generation Quality](https://arxiv.org/abs/2410.0520
 tqdm. Tested to match the reference implementation up to floating-point error.
 
 JEDi is the MMD between attention-pooled V-JEPA ViT-H/16 features of two
-sets of videos (ViT-L/16 is supported too). This package vendors only the components
-of V-JEPA from [facebookresearch/jepa](https://github.com/facebookresearch/jepa) used in
-the encoder and the SSv2 probe's attention pooler.
+sets of videos. This package vendors only the components of V-JEPA from
+[facebookresearch/jepa](https://github.com/facebookresearch/jepa) used in the encoder
+and the SSv2 probe's attention pooler.
 
 ## Usage
 
@@ -19,8 +19,8 @@ from minimal_jedi import VJEPAFeatures, extract_features, jedi_distance
 model = VJEPAFeatures.from_pretrained().to("cuda")
 
 # Expects frames: (B, T, H, W, C) float in [0, 1].
-# V-JEPA ViT-H/16 was pretrained with T=16, H=W=224, but technically runs as long as
-# T is a multiple of 2 and H/W are multiples of 16.
+# V-JEPA ViT-H/16 was pretrained with T=16, H=224, W=224, but technically runs as long
+# as T is a multiple of 2 and H/W are multiples of 16.
 real = extract_features(model, real_frames, batch_size=4, verbose=True)  # (B, 1280)
 fake = extract_features(model, fake_frames, batch_size=4, verbose=True)
 
@@ -32,16 +32,16 @@ the smaller ViT-L/16 can be used by passing `variant="vitl16"`. Note that distan
 encoders are not comparable. `jedi_distance` returns `100 * polynomial_mmd2(...)`. The
 paper uses 5000 videos per set.
 
-`polynomial_mmd2` defaults to `degree=2, coef0=0` with a biased estimator, following the
-original JEDi implementation, though setting `degree=3, coef0=1, unbiased=True` gives a
-KID-style estimator instead, which is what appears in e.g.
+`polynomial_mmd2` defaults to `degree=2, coef0=0` with a biased estimator for MMD,
+following the original JEDi implementation. Setting `degree=3, coef0=1, unbiased=True`
+gives a KID-style estimator instead, which is what appears in e.g.
 [DGM-eval](https://github.com/layer6ai-labs/dgm-eval) and is what I recommend for
 internal evaluations.
 
 ## Checkpoints
 
-`from_pretrained()` downloads into `minimal_jedi/checkpoints` (override with the
-`model_dir` argument or the `JEDI_MODEL_DIR` environment variable):
+`from_pretrained()` downloads into the specified `model_dir` (defaults to
+the `JEDI_MODEL_DIR` environment variable, if set, otherwise minimal_jedi/checkpoints):
 
 | file | size | contents |
 | --- | --- | --- |
