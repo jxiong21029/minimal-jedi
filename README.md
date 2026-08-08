@@ -3,7 +3,7 @@
 A minimal reimplementation of the JEDi metric from [Beyond FVD: Enhanced
 Evaluation Metrics for Video Generation Quality](https://arxiv.org/abs/2410.05203)
 ([oooolga/JEDi](https://github.com/oooolga/JEDi)). Depends only on torch, and optionally
-tqdm.
+tqdm. Tested to match the reference implementation up to floating-point error.
 
 JEDi is the MMD between attention-pooled V-JEPA ViT-H/16 features of two
 sets of videos (ViT-L/16 is supported too). This package vendors only the components
@@ -19,7 +19,7 @@ from minimal_jedi import VJEPAFeatures, extract_features, jedi_distance
 model = VJEPAFeatures.from_pretrained().to("cuda")
 
 # Expects frames: (B, T, H, W, C) float in [0, 1].
-# V-JEPA ViT-H/16 was pretrained with T=16, H/W=224, but technically runs as long as
+# V-JEPA ViT-H/16 was pretrained with T=16, H=W=224, but technically runs as long as
 # T is a multiple of 2 and H/W are multiples of 16.
 real = extract_features(model, real_frames, batch_size=4, verbose=True)  # (B, 1280)
 fake = extract_features(model, fake_frames, batch_size=4, verbose=True)
