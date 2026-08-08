@@ -10,6 +10,11 @@ sets of videos. This package vendors only the components of V-JEPA from
 [facebookresearch/jepa](https://github.com/facebookresearch/jepa) used in the encoder
 and the SSv2 probe's attention pooler.
 
+## Installation
+```
+pip install git+https://github.com/jxiong21029/minimal-jedi@v0.2.0
+```
+
 ## Usage
 
 ```python
