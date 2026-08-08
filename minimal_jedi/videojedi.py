@@ -93,6 +93,7 @@ class VJEPAFeatures(nn.Module):
         cls,
         variant: str = DEFAULT_VARIANT,
         model_dir: str | Path | None = None,
+        delete_full_ckpt: bool = True,
         verbose: bool = True,
     ) -> "VJEPAFeatures":
         """Load an official V-JEPA encoder and its SSv2 attentive probe.
@@ -101,8 +102,10 @@ class VJEPAFeatures(nn.Module):
         Downloads into `model_dir` (default `checkpoints`, or $JEDI_MODEL_DIR) if
         missing. The encoder checkpoint is a training checkpoint (~10.4 GB for vith16,
         ~5.1 GB for vitl16); after the first load an encoder-only copy (~2.5 GB / ~1.2 GB)
-        is cached alongside it as `<variant>-encoder.pt`, and the original tarball is
-        deleted.
+        is cached alongside it as `<variant>-encoder.pt`.
+
+        If delete_full_ckpt is True, the original full checkpoint tarball is deleted,
+        keeping only the slim encoder checkpoint.
         """
         model = cls(variant=variant)  # also validates `variant`
         model_dir = Path(model_dir) if model_dir is not None else _default_model_dir()
@@ -111,14 +114,14 @@ class VJEPAFeatures(nn.Module):
         if slim_path.exists():
             encoder_sd = _load(slim_path)
         else:
-            if verbose:
+            ckpt_path = model_dir / f"{variant}.pth.tar"
+            if verbose and not ckpt_path.exists():
                 print(f"Downloading V-JEPA {variant} checkpoint to {model_dir}")
-            full_path = _download(
-                f"{BASE_URL}/{variant}/{variant}.pth.tar", model_dir / f"{variant}.pth.tar"
-            )
+            full_path = _download(f"{BASE_URL}/{variant}/{variant}.pth.tar", ckpt_path)
             encoder_sd = _strip_prefixes(_load(full_path)["target_encoder"])
             torch.save(encoder_sd, slim_path)
-            os.remove(full_path)
+            if delete_full_ckpt:
+                os.remove(full_path)
 
         probe_path = _download(
             f"{BASE_URL}/{variant}/ssv2-probe.pth.tar", model_dir / f"{variant}-ssv2-probe.pth.tar"
@@ -171,7 +174,7 @@ def extract_features(
     with autocast_ctx:
         for i in tqdm(it, desc="V-JEPA features", disable=not verbose):
             batch = frames_BTHWC[i : i + batch_size].to(device)
-            feats.append(model(batch).float().cpu())
+            feats.append(model(batch).float())
     return torch.cat(feats)
 
 

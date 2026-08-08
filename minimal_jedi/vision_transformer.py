@@ -106,8 +106,6 @@ class CrossAttention(nn.Module):
         self.num_heads = num_heads
         self.q = nn.Linear(dim, dim, bias=qkv_bias)
         self.kv = nn.Linear(dim, dim * 2, bias=qkv_bias)
-        # Upstream defines `proj` but never applies it in forward(); the released probe was
-        # trained that way, so it is kept (to load the checkpoint) and likewise unused.
         self.proj = nn.Linear(dim, dim)
 
     def forward(self, q: Tensor, x: Tensor) -> Tensor:
@@ -117,7 +115,8 @@ class CrossAttention(nn.Module):
         kv = self.kv(x).reshape(B, N, 2, self.num_heads, C // self.num_heads)
         k, v = kv.permute(2, 0, 3, 1, 4).unbind(0)
         q = F.scaled_dot_product_attention(q, k, v)
-        return q.transpose(1, 2).reshape(B, n, C)
+        q = q.transpose(1, 2).reshape(B, n, C)
+        return self.proj(q)
 
 
 class CrossAttentionBlock(nn.Module):
