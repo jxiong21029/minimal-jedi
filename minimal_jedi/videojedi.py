@@ -162,7 +162,10 @@ def extract_features(
     autocast_float16: bool = True,
     verbose: bool = False,
 ) -> Tensor:
-    """Run `model` over a video tensor in batches, returning (B, embed_dim) feats on CPU."""
+    """Run `model` over a video tensor in batches, returning (B, embed_dim) feats on CPU.
+
+    Expects (B, T, H, W, C) video tensor with floating-point values in [0, 1].
+    """
     device = device if device is not None else next(model.parameters()).device
     feats = []
     it = range(0, len(frames_BTHWC), batch_size)
