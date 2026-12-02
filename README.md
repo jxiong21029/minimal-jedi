@@ -12,7 +12,7 @@ and the SSv2 probe's attention pooler.
 
 ## Installation
 ```
-pip install git+https://github.com/jxiong21029/minimal-jedi@v0.3.0
+pip install git+https://github.com/jxiong21029/minimal-jedi@v0.4.0
 ```
 
 ## Usage
