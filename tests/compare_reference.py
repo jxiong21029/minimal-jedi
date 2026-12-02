@@ -1,3 +1,11 @@
+"""Compare minimal_jedi against the reference JEDi implementation (needs CUDA, torchvision,
+the `videojedi` reference package and its checkpoints). Not a pytest test; run directly:
+
+    python tests/compare_reference.py VIDEO [VIDEO ...] MODEL_DIR
+"""
+
+import sys
+
 import torch
 import torch.nn.functional as F
 from torchvision.io import read_video
@@ -59,10 +67,13 @@ def main():
     ref_train, _, ref_metric = reference_features(args.paths, args.model_dir)
     our_train, _, our_metric = minimal_jedi_features(args.paths, args.model_dir)
 
-    cos_sim = F.cosine_similarity(ref_train, our_train, dim=1).mean() > 0.99
-    feat_error = (ref_train - our_train).abs().max() < 1e-3
-    metric_error = (ref_metric - our_metric).abs().max() < 1e-2
-    print(f"{cos_sim=:.5f}, {feat_error=:.5f}, {metric_error=:.5f}")
+    cos_sim = F.cosine_similarity(ref_train, our_train, dim=1).mean().item()
+    feat_error = (ref_train - our_train).abs().max().item()
+    metric_error = abs(float(ref_metric) - our_metric)
+    print(f"{cos_sim=:.5f}, {feat_error=:.2e}, {metric_error=:.2e}")
+    if cos_sim < 0.99 or feat_error > 1e-3 or metric_error > 1e-2:
+        sys.exit("FAIL: minimal_jedi does not match the reference implementation")
+    print("OK")
 
 
 if __name__ == "__main__":

@@ -2,8 +2,8 @@
 
 A minimal reimplementation of the JEDi metric from [Beyond FVD: Enhanced
 Evaluation Metrics for Video Generation Quality](https://arxiv.org/abs/2410.05203)
-([oooolga/JEDi](https://github.com/oooolga/JEDi)). Depends only on torch, and optionally
-tqdm. Tested to match the reference implementation up to floating-point error.
+([oooolga/JEDi](https://github.com/oooolga/JEDi)). Depends only on torch (and filelock,
+which torch already requires), and optionally tqdm. Tested to match the reference implementation up to floating-point error.
 
 JEDi is the MMD between attention-pooled V-JEPA ViT-H/16 features of two
 sets of videos. This package vendors only the components of V-JEPA from
@@ -46,7 +46,9 @@ internal evaluations.
 ## Checkpoints
 
 `from_pretrained()` downloads into the specified `model_dir` (defaults to
-the `JEDI_MODEL_DIR` environment variable, if set, otherwise minimal_jedi/checkpoints):
+the `JEDI_MODEL_DIR` environment variable, if set, otherwise
+`<torch hub dir>/checkpoints/minimal_jedi`, i.e. `~/.cache/torch/hub/checkpoints/minimal_jedi`
+unless `TORCH_HOME` is set):
 
 | file | size | contents |
 | --- | --- | --- |
@@ -58,3 +60,9 @@ the `JEDI_MODEL_DIR` environment variable, if set, otherwise minimal_jedi/checkp
 After the first load, the encoder weights alone (~2.5 GB for `vith16`, ~1.2 GB for
 `vitl16`) are cached as `<variant>-encoder.pt` and the training tarball is deleted; later
 loads use the slim copy.
+
+## License
+
+MIT, except `minimal_jedi/vision_transformer.py`, which is adapted from
+[facebookresearch/jepa](https://github.com/facebookresearch/jepa) and is CC BY-NC 4.0. See
+[LICENSE](LICENSE).

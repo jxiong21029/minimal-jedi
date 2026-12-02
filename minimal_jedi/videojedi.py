@@ -6,11 +6,13 @@ ViT-H/16 reproduces the published numbers.
 """
 
 import os
+import uuid
 from contextlib import nullcontext
 from pathlib import Path
 
 import torch
 import torch.nn as nn
+from filelock import FileLock
 from torch import Tensor
 
 from .vision_transformer import AttentivePooler, VisionTransformer, vit_huge, vit_large
@@ -18,8 +20,8 @@ from .vision_transformer import AttentivePooler, VisionTransformer, vit_huge, vi
 try:
     from tqdm import tqdm, trange
 except ImportError:
-    tqdm = lambda x, **kwargs: x  # type: ignore
-    trange = lambda x, **kwargs: range(x)  # type: ignore
+    tqdm = lambda x, **kwargs: x
+    trange = lambda x, **kwargs: range(x)
 
 
 # V-JEPA releases each variant as `<variant>/<variant>.pth.tar` plus a `ssv2-probe.pth.tar`.
@@ -33,9 +35,10 @@ IMAGENET_STD = (0.229, 0.224, 0.225)
 
 
 def _default_model_dir() -> Path:
-    return Path(
-        os.environ.get("JEDI_MODEL_DIR", Path(__file__).parent / "checkpoints")
-    ).expanduser()
+    if "JEDI_MODEL_DIR" in os.environ:
+        return Path(os.environ["JEDI_MODEL_DIR"]).expanduser()
+    # e.g. ~/.cache/torch/hub/checkpoints/minimal_jedi; respects $TORCH_HOME.
+    return Path(torch.hub.get_dir()) / "checkpoints" / "minimal_jedi"
 
 
 def _download(url: str, dest: Path) -> Path:
@@ -43,6 +46,32 @@ def _download(url: str, dest: Path) -> Path:
         dest.parent.mkdir(parents=True, exist_ok=True)
         torch.hub.download_url_to_file(url, str(dest))
     return dest
+
+
+def _fill_cache(variant: str, model_dir: Path, delete_full_ckpt: bool, verbose: bool) -> None:
+    """Download the probe and build the encoder-only checkpoint, if missing.
+
+    Call with `model_dir`'s lock held, so that concurrent processes don't duplicate the
+    download or delete the full checkpoint while another process is still reading it.
+    """
+    _download(
+        f"{BASE_URL}/{variant}/ssv2-probe.pth.tar", model_dir / f"{variant}-ssv2-probe.pth.tar"
+    )
+    slim_path = model_dir / f"{variant}-encoder.pt"
+    if slim_path.exists():
+        return
+    ckpt_path = model_dir / f"{variant}.pth.tar"
+    if verbose and not ckpt_path.exists():
+        print(f"Downloading V-JEPA {variant} checkpoint to {model_dir}")
+    _download(f"{BASE_URL}/{variant}/{variant}.pth.tar", ckpt_path)
+    encoder_sd = _strip_prefixes(_load(ckpt_path)["target_encoder"])
+    # Write then rename, so a process that dies mid-save never leaves a truncated cache file.
+    tmp_path = slim_path.with_name(f"{slim_path.name}.{uuid.uuid4().hex}.tmp")
+    torch.save(encoder_sd, tmp_path)
+    os.replace(tmp_path, slim_path)
+    del encoder_sd  # release the mmap of the full checkpoint before deleting it
+    if delete_full_ckpt:
+        os.remove(ckpt_path)
 
 
 def _load(path: Path) -> dict:
@@ -99,10 +128,11 @@ class VJEPAFeatures(nn.Module):
         """Load an official V-JEPA encoder and its SSv2 attentive probe.
 
         `variant` is `vith16` (ViT-H/16, what JEDi uses) or `vitl16` (ViT-L/16).
-        Downloads into `model_dir` (default `checkpoints`, or $JEDI_MODEL_DIR) if
-        missing. The encoder checkpoint is a training checkpoint (~10.4 GB for vith16,
-        ~5.1 GB for vitl16); after the first load an encoder-only copy (~2.5 GB / ~1.2 GB)
-        is cached alongside it as `<variant>-encoder.pt`.
+        Downloads into `model_dir` (default $JEDI_MODEL_DIR if set, otherwise
+        `<torch hub dir>/checkpoints/minimal_jedi`) if missing. The encoder checkpoint is a
+        training checkpoint (~10.4 GB for vith16, ~5.1 GB for vitl16); after the first load
+        an encoder-only copy (~2.5 GB / ~1.2 GB) is cached alongside it as
+        `<variant>-encoder.pt`.
 
         If delete_full_ckpt is True, the original full checkpoint tarball is deleted,
         keeping only the slim encoder checkpoint.
@@ -111,21 +141,15 @@ class VJEPAFeatures(nn.Module):
         model_dir = Path(model_dir) if model_dir is not None else _default_model_dir()
 
         slim_path = model_dir / f"{variant}-encoder.pt"
-        if slim_path.exists():
-            encoder_sd = _load(slim_path)
-        else:
-            ckpt_path = model_dir / f"{variant}.pth.tar"
-            if verbose and not ckpt_path.exists():
-                print(f"Downloading V-JEPA {variant} checkpoint to {model_dir}")
-            full_path = _download(f"{BASE_URL}/{variant}/{variant}.pth.tar", ckpt_path)
-            encoder_sd = _strip_prefixes(_load(full_path)["target_encoder"])
-            torch.save(encoder_sd, slim_path)
-            if delete_full_ckpt:
-                os.remove(full_path)
+        probe_path = model_dir / f"{variant}-ssv2-probe.pth.tar"
+        # Only take the lock when something is missing, so a populated read-only
+        # `model_dir` still works.
+        if not (slim_path.exists() and probe_path.exists()):
+            model_dir.mkdir(parents=True, exist_ok=True)
+            with FileLock(model_dir / f"{variant}.lock"):
+                _fill_cache(variant, model_dir, delete_full_ckpt, verbose)
 
-        probe_path = _download(
-            f"{BASE_URL}/{variant}/ssv2-probe.pth.tar", model_dir / f"{variant}-ssv2-probe.pth.tar"
-        )
+        encoder_sd = _load(slim_path)
         probe_sd = _strip_prefixes(_load(probe_path)["classifier"])
         pooler_sd = {k[len("pooler.") :]: v for k, v in probe_sd.items() if k.startswith("pooler.")}
 
@@ -141,6 +165,11 @@ class VJEPAFeatures(nn.Module):
     def forward(self, frames_BTHWC: Tensor) -> Tensor:
         if frames_BTHWC.ndim != 5 or frames_BTHWC.shape[-1] != 3:
             raise ValueError(f"expected (B, T, H, W, 3), got {tuple(frames_BTHWC.shape)}")
+        if not frames_BTHWC.is_floating_point():
+            raise TypeError(
+                f"expected float frames in [0, 1], got {frames_BTHWC.dtype}; "
+                "convert uint8 video with `frames.float() / 255`"
+            )
         _, T, H, W, _ = frames_BTHWC.shape
         tubelet, patch = self.encoder.tubelet_size, self.encoder.patch_size
         if T % tubelet or H % patch or W % patch:
@@ -162,11 +191,15 @@ def extract_features(
     autocast_float16: bool = True,
     verbose: bool = False,
 ) -> Tensor:
-    """Run `model` over a video tensor in batches, returning (B, embed_dim) feats on CPU.
+    """Run `model` over a video tensor in batches, returning (B, embed_dim) feats.
 
-    Expects (B, T, H, W, C) video tensor with floating-point values in [0, 1].
+    Expects (B, T, H, W, C) video tensor with floating-point values in [0, 1]. Batches are
+    moved to `device` (default: the model's device); if given, `model` is moved there too.
     """
-    device = device if device is not None else next(model.parameters()).device
+    if device is not None:
+        model.to(device)
+    else:
+        device = next(model.parameters()).device
     feats = []
     it = range(0, len(frames_BTHWC), batch_size)
     autocast_ctx = (
@@ -212,6 +245,8 @@ def polynomial_mmd2(
             raise ValueError(f"{subset_size=} is larger than {len(feats2)=}")
     else:
         n_subsets = 1  # nothing is random, so repeating would just duplicate the estimate
+    if unbiased and min(subset_size or len(feats1), subset_size or len(feats2)) < 2:
+        raise ValueError("the unbiased estimator needs at least 2 samples per set")
     mmds = torch.zeros(n_subsets, dtype=torch.float64)
 
     rng = torch.Generator(device="cpu").manual_seed(seed)
